@@ -440,6 +440,12 @@ struct Fixture {
 
 		}
 
+		// A list without commas holds zero or one element.
+		if (result_list.empty() && delimiter == string::npos &&
+		    unparsed_list.find_first_not_of(" \t") != string::npos) {
+			result_list.push_back(boost::lexical_cast<T>(unparsed_list));
+		}
+
 		return result_list;
 
 	}
