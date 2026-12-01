@@ -75,6 +75,9 @@ private:
         const clang::FunctionDecl *FD, const std::string &paramName,
         const std::vector<std::string> &candidates);
 
+    unsigned applyRuleValues(Generator &, ConfigGenerator &,
+                             const clang::FunctionDecl *UT,
+                             const std::string &testName);
     unsigned computeRuleInvocationLimit(
         const std::map<std::string, std::vector<long long>> &rulesForFunction) const;
     std::map<std::string, std::vector<long long>> selectRepresentativeRuleValues(

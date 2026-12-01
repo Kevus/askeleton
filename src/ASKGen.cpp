@@ -135,6 +135,18 @@ bool headerLikelyDeclaresFunction(const std::string &headerPath,
 std::string getFunctionKey(const clang::FunctionDecl *function) {
     return function->getNameInfo().getAsString();
 }
+
+// Rule values must be attached to one declaration, not to a bare name:
+// overloads and same-named methods of different classes must not share them.
+std::string getRuleKey(const clang::FunctionDecl *function) {
+    const auto *canonical = function->getCanonicalDecl();
+    std::string key = buildSignature(canonical);
+    if (const auto *method = dyn_cast<CXXMethodDecl>(canonical);
+        method && method->isConst()) {
+        key += " const";
+    }
+    return key;
+}
 } // namespace
 
 void ASKGen::run(const MatchFinder::MatchResult &Result) {
@@ -428,7 +440,7 @@ void ASKGen::addStringRuleValuesForParamName(
     if (paramName.empty() || !FD)
         return;
 
-    auto &perFunc = ruleStringValues[getFunctionKey(FD)];
+    auto &perFunc = ruleStringValues[getRuleKey(FD)];
     auto &vals = perFunc[paramName];
     for (const auto &v : candidates) {
         if (std::find(vals.begin(), vals.end(), v) == vals.end())
@@ -441,7 +453,7 @@ void ASKGen::addRuleValuesForParamName(
     if (paramName.empty() || !FD)
         return;
 
-    auto &perFunc = ruleValues[getFunctionKey(FD)];
+    auto &perFunc = ruleValues[getRuleKey(FD)];
     auto &vals = perFunc[paramName];
     for (long long v : candidates) {
         if (std::find(vals.begin(), vals.end(), v) == vals.end())
@@ -455,7 +467,7 @@ void ASKGen::setRuleValuesForParamName(
     if (paramName.empty() || !FD)
         return;
 
-    auto &perFunc = ruleValues[getFunctionKey(FD)];
+    auto &perFunc = ruleValues[getRuleKey(FD)];
     auto &vals = perFunc[paramName];
     vals.clear();
     for (long long v : candidates) {
@@ -1032,31 +1044,44 @@ ASKGen::getParameters(const std::vector<ParmVarDecl *> &params) {
     return parameters;
 }
 
-unsigned ASKGen::generateTest(Generator &testGen, ConfigGenerator &configGenerator,
-                              const FunctionDecl *UT) {
+unsigned ASKGen::applyRuleValues(Generator &testGen, ConfigGenerator &configGenerator,
+                                 const FunctionDecl *UT,
+                                 const std::string &testName) {
+    // Always overwrite: a target's generators are reused across callables, so
+    // stale rules from a previous callable with the same test name must not leak.
+    std::map<std::string, std::vector<long long>> rulesForFunction;
+    std::map<std::string, std::vector<std::string>> stringRulesForFunction;
     unsigned ruleInvocations = 1;
+
     if (ruleDataEnabled) {
         collectRuleValuesFromFunction(UT);
-        const std::string ruleKey = getFunctionKey(UT);
-        auto it = ruleValues.find(ruleKey);
-        if (it != ruleValues.end()) {
-            const auto rulesForFunction = selectRepresentativeRuleValues(it->second);
-            testGen.setRuleValues({{ruleKey, rulesForFunction}});
-            configGenerator.setRuleValues({{ruleKey, rulesForFunction}});
+        const std::string ruleKey = getRuleKey(UT);
+        if (auto it = ruleValues.find(ruleKey); it != ruleValues.end()) {
+            rulesForFunction = selectRepresentativeRuleValues(it->second);
             ruleInvocations = computeRuleInvocationLimit(rulesForFunction);
         }
-        auto strIt = ruleStringValues.find(ruleKey);
-        if (strIt != ruleStringValues.end()) {
-            testGen.setStringRuleValues({{ruleKey, strIt->second}});
-            configGenerator.setStringRuleValues({{ruleKey, strIt->second}});
+        if (auto it = ruleStringValues.find(ruleKey); it != ruleStringValues.end()) {
+            stringRulesForFunction = it->second;
         }
     }
+
+    testGen.setRuleValues({{testName, rulesForFunction}});
+    configGenerator.setRuleValues({{testName, rulesForFunction}});
+    testGen.setStringRuleValues({{testName, stringRulesForFunction}});
+    configGenerator.setStringRuleValues({{testName, stringRulesForFunction}});
+    return ruleInvocations;
+}
+
+unsigned ASKGen::generateTest(Generator &testGen, ConfigGenerator &configGenerator,
+                              const FunctionDecl *UT) {
+    unsigned ruleInvocations =
+        applyRuleValues(testGen, configGenerator, UT, getFunctionKey(UT));
     InfoType returnType(UT->getReturnType());
     std::vector<InfoVariable> parameters(getParameters(UT->parameters()));
-    std::string functionName = getFunctionKey(UT);
-    if (function_occurrences[functionName]++ > 1) {
-        functionName += "_" + std::to_string(function_occurrences[functionName]);
-    }
+    // Overloads share the test name; the per-name case counter keeps the
+    // generated test and .cfg block names unique (f_1, f_2, ...).
+    const std::string functionName = getFunctionKey(UT);
+    function_occurrences[functionName]++;
     testGen.registerInvocationName(functionName, UT->getQualifiedNameAsString());
     if (coverageMode == CoverageMode::Strict && requiresMutableAliasHandling(parameters)) {
         throw ComplexTypeException(
@@ -1086,23 +1111,8 @@ unsigned ASKGen::generateTest(Generator &testGen, ConfigGenerator &configGenerat
 
 unsigned ASKGen::generateTest(Generator &testGen, ConfigGenerator &configGenerator,
                               const CXXMethodDecl *UT) {
-    unsigned ruleInvocations = 1;
-    if (ruleDataEnabled) {
-        collectRuleValuesFromFunction(UT);
-        const std::string ruleKey = getFunctionKey(UT);
-        auto it = ruleValues.find(ruleKey);
-        if (it != ruleValues.end()) {
-            const auto rulesForFunction = selectRepresentativeRuleValues(it->second);
-            testGen.setRuleValues({{ruleKey, rulesForFunction}});
-            configGenerator.setRuleValues({{ruleKey, rulesForFunction}});
-            ruleInvocations = computeRuleInvocationLimit(rulesForFunction);
-        }
-        auto strIt = ruleStringValues.find(ruleKey);
-        if (strIt != ruleStringValues.end()) {
-            testGen.setStringRuleValues({{ruleKey, strIt->second}});
-            configGenerator.setStringRuleValues({{ruleKey, strIt->second}});
-        }
-    }
+    unsigned ruleInvocations =
+        applyRuleValues(testGen, configGenerator, UT, getFunctionKey(UT));
     InfoType returnType(UT->getReturnType());
     std::vector<InfoVariable> parameters(getParameters(UT->parameters()));
     bool isStatic = UT->isStatic();
@@ -1174,10 +1184,8 @@ unsigned ASKGen::generateTest(Generator &testGen, ConfigGenerator &configGenerat
         testGen.setInstancePlan(std::nullopt);
     }
 
-    std::string functionName = UT->getNameInfo().getAsString();
-    if (function_occurrences[functionName]++ > 1) {
-        functionName += "_" + std::to_string(function_occurrences[functionName]);
-    }
+    const std::string functionName = getFunctionKey(UT);
+    function_occurrences[functionName]++;
     testGen.registerInvocationName(functionName, UT->getNameInfo().getAsString());
     if (coverageMode == CoverageMode::Strict && requiresMutableAliasHandling(parameters)) {
         throw ComplexTypeException(
@@ -1208,7 +1216,7 @@ unsigned ASKGen::generateTest(Generator &testGen, ConfigGenerator &configGenerat
 unsigned ASKGen::generateTest(Generator &testGen, ConfigGenerator &configGenerator,
                               const CXXConstructorDecl *UT) {
     std::vector<InfoVariable> parameters(getParameters(UT->parameters()));
-    std::string constructorName = UT->getParent()->getName().str();
+    const std::string constructorName = UT->getParent()->getName().str();
 
     if (!isUsablePublicConstructor(UT)) {
         throw ComplexTypeException(
@@ -1244,9 +1252,7 @@ unsigned ASKGen::generateTest(Generator &testGen, ConfigGenerator &configGenerat
                 constructorName);
     }
 
-    if (function_occurrences[constructorName]++ > 1) {
-        constructorName += "_" + std::to_string(function_occurrences[constructorName]);
-    }
+    function_occurrences[constructorName]++;
     const unsigned constructorInvocations = minimumCoverageInvocations(parameters);
     validateTypesMaterialization(parameters, constructorName);
 
