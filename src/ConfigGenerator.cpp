@@ -206,7 +206,9 @@ std::string ConfigGenerator::generateParam(const InfoVariable &param,
         if (ruleIt != paramRules.end() && !ruleIt->second.empty() && numericType) {
             const auto &vals = ruleIt->second;
             long long selected = vals[(currentInvocation - 1) % vals.size()];
-            value = std::to_string(selected);
+            // Generated fixtures read booleans as "true"/"false"; "1" would read as false.
+            const bool isBool = underlying.original == "bool" || underlying.original == "_Bool";
+            value = isBool ? (selected != 0 ? "true" : "false") : std::to_string(selected);
         }
     }
 

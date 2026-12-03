@@ -1,6 +1,7 @@
 #include "ASKGen.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -146,6 +147,43 @@ std::string getRuleKey(const clang::FunctionDecl *function) {
         key += " const";
     }
     return key;
+}
+
+// Integer rule candidates only make sense for parameters whose value is a
+// number: integral, enumeration or floating-point types (also through a
+// reference). Pointers (e.g. a null check `s == 0`), records and containers get
+// none, and integral candidates outside the parameter type's range are dropped
+// (e.g. -1 for an unsigned parameter).
+std::vector<long long> filterRuleCandidates(const clang::ParmVarDecl *param,
+                                            const std::vector<long long> &candidates) {
+    clang::QualType type =
+        param->getType().getNonReferenceType().getCanonicalType().getUnqualifiedType();
+    if (type->isRealFloatingType())
+        return candidates;
+    if (!type->isIntegralOrEnumerationType())
+        return {};
+
+    const clang::ASTContext &context = param->getASTContext();
+    const unsigned width = std::min(64u, context.getIntWidth(type));
+    const bool isSigned = type->isSignedIntegerOrEnumerationType();
+    long long minValue = 0;
+    long long maxValue = std::numeric_limits<long long>::max();
+    if (isSigned) {
+        minValue = width >= 64 ? std::numeric_limits<long long>::min()
+                               : -(1LL << (width - 1));
+        maxValue = width >= 64 ? std::numeric_limits<long long>::max()
+                               : (1LL << (width - 1)) - 1;
+    } else if (width < 64) {
+        maxValue = (1LL << width) - 1;
+    }
+
+    std::vector<long long> usable;
+    for (long long v : candidates) {
+        if (v >= minValue && v <= maxValue &&
+            std::find(usable.begin(), usable.end(), v) == usable.end())
+            usable.push_back(v);
+    }
+    return usable;
 }
 } // namespace
 
@@ -418,8 +456,7 @@ void ASKGen::addRuleValues(const FunctionDecl *FD, const ParmVarDecl *param,
         return;
     }
 
-    addRuleValuesForParamName(FD, param->getName().str(), candidates);
-    addRuleValuesForParamName(FD, param->getQualifiedNameAsString(), candidates);
+    addRuleValuesForParam(FD, param, candidates);
 }
 
 void ASKGen::addAssignmentRuleValues(const FunctionDecl *FD,
@@ -430,8 +467,7 @@ void ASKGen::addAssignmentRuleValues(const FunctionDecl *FD,
 
     std::vector<long long> candidates = {assignedValue - 1, assignedValue,
                                          assignedValue + 1};
-    addRuleValuesForParamName(FD, param->getName().str(), candidates);
-    addRuleValuesForParamName(FD, param->getQualifiedNameAsString(), candidates);
+    addRuleValuesForParam(FD, param, candidates);
 }
 
 void ASKGen::addStringRuleValuesForParamName(
@@ -459,6 +495,28 @@ void ASKGen::addRuleValuesForParamName(
         if (std::find(vals.begin(), vals.end(), v) == vals.end())
             vals.push_back(v);
     }
+}
+
+void ASKGen::addRuleValuesForParam(const FunctionDecl *FD, const ParmVarDecl *param,
+                                   const std::vector<long long> &candidates) {
+    if (!param)
+        return;
+    const std::vector<long long> usable = filterRuleCandidates(param, candidates);
+    if (usable.empty())
+        return;
+    addRuleValuesForParamName(FD, param->getName().str(), usable);
+    addRuleValuesForParamName(FD, param->getQualifiedNameAsString(), usable);
+}
+
+void ASKGen::setRuleValuesForParam(const FunctionDecl *FD, const ParmVarDecl *param,
+                                   const std::vector<long long> &candidates) {
+    if (!param)
+        return;
+    const std::vector<long long> usable = filterRuleCandidates(param, candidates);
+    if (usable.empty())
+        return;
+    setRuleValuesForParamName(FD, param->getName().str(), usable);
+    setRuleValuesForParamName(FD, param->getQualifiedNameAsString(), usable);
 }
 
 void ASKGen::setRuleValuesForParamName(
@@ -679,9 +737,7 @@ void ASKGen::collectRuleValuesFromFunction(const FunctionDecl *FD) {
                 return std::nullopt;
             }
 
-            owner.addRuleValuesForParamName(fd, param->getName().str(), candidates);
-            owner.addRuleValuesForParamName(fd, param->getQualifiedNameAsString(),
-                                            candidates);
+            owner.addRuleValuesForParam(fd, param, candidates);
             return std::nullopt;
         }
 
@@ -746,10 +802,7 @@ void ASKGen::collectRuleValuesFromFunction(const FunctionDecl *FD) {
                     return true;
 
                 std::vector<long long> candidates = {1, 2, -1};
-                owner.addRuleValuesForParamName(fd, param->getName().str(),
-                                                candidates);
-                owner.addRuleValuesForParamName(
-                    fd, param->getQualifiedNameAsString(), candidates);
+                owner.addRuleValuesForParam(fd, param, candidates);
             }
 
             return true;
@@ -819,10 +872,7 @@ void ASKGen::collectRuleValuesFromFunction(const FunctionDecl *FD) {
                         candidates.push_back(nearHigh);
                 }
 
-                owner.setRuleValuesForParamName(
-                    fd, lhsComp->param->getName().str(), candidates);
-                owner.setRuleValuesForParamName(
-                    fd, lhsComp->param->getQualifiedNameAsString(), candidates);
+                owner.setRuleValuesForParam(fd, lhsComp->param, candidates);
             } else {
                 owner.addRuleValues(fd, lhsComp->param, lhsComp->opcode,
                                     lhsComp->literalValue);
@@ -877,10 +927,7 @@ void ASKGen::collectRuleValuesFromFunction(const FunctionDecl *FD) {
                 std::reverse(candidates.begin(), candidates.end());
                 if (hasValue)
                     candidates.push_back(maxValue + 1);
-                owner.addRuleValuesForParamName(
-                    fd, param->getName().str(), candidates);
-                owner.addRuleValuesForParamName(
-                    fd, param->getQualifiedNameAsString(), candidates);
+                owner.addRuleValuesForParam(fd, param, candidates);
             }
 
             return true;

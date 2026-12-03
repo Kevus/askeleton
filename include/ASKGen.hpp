@@ -65,6 +65,12 @@ private:
     void addRuleValuesForParamName(
         const clang::FunctionDecl *FD, const std::string &paramName,
         const std::vector<long long> &candidates);
+    void addRuleValuesForParam(const clang::FunctionDecl *FD,
+                               const clang::ParmVarDecl *param,
+                               const std::vector<long long> &candidates);
+    void setRuleValuesForParam(const clang::FunctionDecl *FD,
+                               const clang::ParmVarDecl *param,
+                               const std::vector<long long> &candidates);
     void setRuleValuesForParamName(
         const clang::FunctionDecl *FD, const std::string &paramName,
         const std::vector<long long> &candidates);
